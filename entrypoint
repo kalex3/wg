@@ -18,8 +18,11 @@ set -eu
 IFACE="${WG_INTERFACE:-wg0}"
 CONF="/etc/$IFACE.conf"
 INTERVAL="${WG_RERESOLVE_INTERVAL:-30}"
-RESOLV=/etc/resolv.conf
 RESOLV_BAK=/run/resolv.conf.bak
+# /etc/resolv.conf is a read-only mount of the same file, with nameservers
+# already in it, so endpoint lookup works on a read-only root. DNS= is written
+# here and shows up through the read-only mount.
+CLIENT_RESOLV=/etc/client-resolv.conf
 TAB=$(printf '\t')
 NL='
 '
@@ -86,8 +89,11 @@ load_config() {
         case $key in
             address) ADDRESSES="$ADDRESSES $(split_list "$value")" ;;
             mtu) MTU=$value ;;
-            table) TABLE=$value ;;
-            saveconfig) [ "$value" != true ] || die "SaveConfig is not supported" ;;
+            table) TABLE=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]') ;;
+            saveconfig)
+                value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')
+                [ "$value" != true ] || die "SaveConfig is not supported"
+                ;;
             preup) PRE_UP="$PRE_UP${PRE_UP:+$NL}$value" ;;
             postup) POST_UP="$POST_UP${POST_UP:+$NL}$value" ;;
             predown) PRE_DOWN="$PRE_DOWN${PRE_DOWN:+$NL}$value" ;;
@@ -160,23 +166,28 @@ set_mtu_up() {
     cmd ip link set mtu $((best - 80)) up dev "$IFACE"
 }
 
-# /etc/resolv.conf is a bind mount inside containers, so it must be
-# overwritten in place (mv/rename fails with EBUSY).
-set_dns() {
-    [ -n "$DNS" ] || return 0
-    echo "[#] setting DNS:$DNS" >&2
-    [ -f "$RESOLV_BAK" ] || cp "$RESOLV" "$RESOLV_BAK"
+# The writable mount has to be overwritten in place (rename fails with EBUSY).
+# /etc/resolv.conf is read-only and is not written.
+write_resolv() {
     {
         for d in $DNS; do echo "nameserver $d"; done
         [ -z "$DNS_SEARCH" ] || echo "search$DNS_SEARCH"
-    } >"$RESOLV"
+    } >"$1"
+}
+
+set_dns() {
+    [ -n "$DNS" ] || return 0
+    [ -f "$CLIENT_RESOLV" ] || return 0
+    echo "[#] setting DNS:$DNS" >&2
+    [ -f "$RESOLV_BAK" ] || cp "$CLIENT_RESOLV" "$RESOLV_BAK"
+    write_resolv "$CLIENT_RESOLV"
     HAVE_DNS=1
 }
 
 unset_dns() {
     [ -f "$RESOLV_BAK" ] || return 0
     echo "[#] restoring DNS" >&2
-    cat "$RESOLV_BAK" >"$RESOLV"
+    cat "$RESOLV_BAK" >"$CLIENT_RESOLV"
     rm -f "$RESOLV_BAK"
 }
 
@@ -395,16 +406,23 @@ reresolve() {
             [ $(( $(date +%s) - hs )) -gt 135 ] || continue
             ep=$(awk -v pk="$pk" '
                 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+                function emit() {
+                    if (cur == pk && ep != "") { print ep; done = 1 }
+                    cur = ""
+                    ep = ""
+                }
                 {
                     s = $0
                     sub(/#.*/, "", s)
+                    if (s ~ /^[ \t]*\[/) { emit(); if (done) exit; next }
                     eq = index(s, "=")
                     if (!eq) next
                     k = tolower(trim(substr(s, 1, eq - 1)))
                     v = trim(substr(s, eq + 1))
                     if (k == "publickey") cur = v
-                    if (k == "endpoint" && cur == pk) { print v; exit }
+                    if (k == "endpoint") ep = v
                 }
+                END { emit() }
             ' "$CONF")
             [ -n "$ep" ] || continue
             if endpoint_is_ip "$(endpoint_host "$ep")"; then

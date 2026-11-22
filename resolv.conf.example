@@ -1,2 +1,4 @@
-# Copied to resolv.conf and mounted at /etc/resolv.conf.
-# The entrypoint overwrites it from DNS= in the WireGuard config.
+# Copied to resolv.conf and mounted read-only at /etc/resolv.conf.
+# Used as-is when the WireGuard config has no DNS=. DNS= replaces it.
+nameserver 9.9.9.9
+nameserver 149.112.112.112

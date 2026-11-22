@@ -1,7 +1,7 @@
 #!/bin/sh
 # Healthy when the interface is up. A full tunnel (an AllowedIP of 0.0.0.0/0
-# or ::/0, and Table is not off) must also have the firewall rules installed
-# for that family.
+# or ::/0, and Table is unset or auto) must also have the firewall rules
+# installed for that family. An explicit table only adds routes.
 set -eu
 
 IFACE="${WG_INTERFACE:-wg0}"
@@ -30,14 +30,17 @@ function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     if (k == "table") { print tolower(trim(substr(s, eq + 1))); exit }
 }
 ' "$CONF")
-[ "$table" != off ] || exit 0
+# off, or a named or numbered table: this entrypoint installs no fwmark rules.
+case $table in
+    '' | auto) ;;
+    *) exit 0 ;;
+esac
 
 # $1 is iptables or ip6tables. The raw rule is the anti-spoof drop; the
-# mangle rule is the fwmark saved onto answered UDP.
+# mangle rule is the fwmark saved onto answered UDP. Each check is one rule.
 fw_ok() {
-    "$1" -t raw -S PREROUTING 2>/dev/null | grep -q "! -i $IFACE" || return 1
-    "$1" -t raw -S PREROUTING 2>/dev/null | grep -q ' -j DROP' || return 1
-    "$1" -t mangle -S 2>/dev/null | grep -q CONNMARK
+    "$1" -t raw -S PREROUTING 2>/dev/null | grep -e "! -i $IFACE " | grep -q -e '-j DROP' || return 1
+    "$1" -t mangle -S POSTROUTING 2>/dev/null | grep -e '-m mark --mark ' | grep -e '-p udp ' | grep -q -e '-j CONNMARK --save-mark'
 }
 
 [ "$v4" -eq 0 ] || fw_ok iptables
@@ -50,9 +53,8 @@ case $ks in
     '' | 0 | false | no | off) ;;
     1 | true | yes | on)
         ks_ok() {
-            "$1" -S OUTPUT 2>/dev/null | grep -q 'ctdir REPLY' || return 1
-            "$1" -S OUTPUT 2>/dev/null | grep -q "! -o $IFACE" || return 1
-            "$1" -S OUTPUT 2>/dev/null | grep -q ' -j REJECT'
+            "$1" -S OUTPUT 2>/dev/null | grep -e '--ctdir REPLY' | grep -q -e '-j ACCEPT' || return 1
+            "$1" -S OUTPUT 2>/dev/null | grep -e "! -o $IFACE " | grep -q -e '-j REJECT'
         }
         [ "$v4" -eq 0 ] || ks_ok iptables
         [ "$v6" -eq 0 ] || ks_ok ip6tables

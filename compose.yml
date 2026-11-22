@@ -2,11 +2,10 @@ services:
   wg:
     image: ghcr.io/kalex3/wg:latest
     restart: unless-stopped
-    # read_only: true
-    # resolv.conf is its own writable mount. /run still has to be writable
-    # for the DNS backup and the iptables lock:
-    # tmpfs:
-    #   - /run
+    read_only: true
+    # DNS backup and the iptables lock. resolv.conf itself is mounted below.
+    tmpfs:
+      - /run
     cap_drop:
       - ALL
     cap_add:
@@ -23,10 +22,13 @@ services:
       # unmarked packets are looked up the same way either way.
       - net.ipv4.conf.all.src_valid_mark=1
     volumes:
-      - ./${WG_INTERFACE:-wg0}.conf:/etc/${WG_INTERFACE:-wg0}.conf:ro
-      # Same file in every container that joins this network namespace.
-      # Podman would share its own resolv.conf; Docker and nerdctl would not.
-      - ./resolv.conf:/etc/resolv.conf
+      - ./wg0.conf:/etc/wg0.conf:ro
+      # Nameservers are already in this file. Read-only here so a read-only
+      # root can still resolve endpoint hostnames. DNS=, when set, is written
+      # through the second mount of the same file; with no DNS= the servers
+      # in the file stay. Joining containers mount it read-only too.
+      - ./resolv.conf:/etc/resolv.conf:ro
+      - ./resolv.conf:/etc/client-resolv.conf
     # Defined here as well, because Podman drops the image's HEALTHCHECK for
     # OCI-format images (e.g. when pulled from GHCR).
     healthcheck:
@@ -39,6 +41,11 @@ services:
   # the `wg` service instead, since network settings belong to that container.
   client:
     image: alpine:3.24.4
+    # Shares the tunnel namespace. CAP_NET_RAW can inject frames below the
+    # kill switch and read packets from other containers here. Add back only
+    # what a replacement workload needs, and leave NET_RAW dropped.
+    cap_drop:
+      - ALL
     network_mode: service:wg
     depends_on:
       wg:
