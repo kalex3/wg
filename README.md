@@ -1,5 +1,7 @@
 # wg
 
+[![CI](https://github.com/kalex3/wg/actions/workflows/ci.yml/badge.svg)](https://github.com/kalex3/wg/actions/workflows/ci.yml)
+
 Small WireGuard container, built from Alpine with no package manager, that other containers can share a network namespace with, so their traffic is forced through the tunnel.
 
 ## Usage
