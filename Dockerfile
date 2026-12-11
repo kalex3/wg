@@ -1,4 +1,4 @@
-FROM alpine:3.24.4 AS rootfs
+FROM alpine:3.25.0 AS rootfs
 
 # Install into an empty root so the final image has no package manager, no
 # OpenSSL and no CA bundle. The package database stays in /lib/apk so image
